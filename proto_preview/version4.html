@@ -1,0 +1,457 @@
+<!-- from ver 3 with UI enhancement on crown with bold and font + background color for two metric (fard prayer completion on crown and font.) whereas (the background color is for the prayer debt paid in a day) -->
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Prayer Debt Tracker</title>
+    
+    <!-- React and Babel CDNs -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;700&display=swap" rel="stylesheet">
+
+    <style>
+        /* Minimal global styles */
+        body {
+            font-family: 'Poppins', sans-serif;
+        }
+        /* Custom tooltip visibility for the calendar heatmap */
+        .group:hover .group-hover\:block {
+            display: block;
+        }
+    </style>
+</head>
+<body class="bg-slate-50">
+
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+
+        // --- Constants & Helper Functions ---
+        const PRAYER_NAMES = ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"];
+        const STORAGE_KEY = 'prayerDebtAppData';
+        const WEEK_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+        // Helper to get a date in a consistent YYYY-MM-DD format
+        const getDateString = (date) => {
+            const year = date.getFullYear();
+            const month = String(date.getMonth() + 1).padStart(2, '0');
+            const day = String(date.getDate()).padStart(2, '0');
+            return `${year}-${month}-${day}`;
+        };
+
+        // Defines the default data structure for a new user or after a reset
+        const getDefaultState = () => ({
+            isSetupComplete: false,
+            initialDebt: 0,
+            currentDebt: 0,
+            todayPrayers: Array(5).fill(false),
+            currentStreak: 0,
+            bestStreak: 0,
+            maxDebtPaidInDay: 0,
+            lastActiveDate: getDateString(new Date()),
+            history: {}, // e.g., { '2024-08-07': { prayers: [true,...], debtPaid: 2 } }
+        });
+
+        // --- Reusable Components ---
+        const AppContainer = ({ children }) => (
+            <div className="bg-white rounded-2xl shadow-lg p-4 sm:p-6 text-center max-w-md mx-auto my-4 border border-slate-200">
+                {children}
+            </div>
+        );
+
+        const Button = ({ children, onClick, variant = 'primary', disabled = false, className = '' }) => {
+            const baseClasses = 'w-full font-semibold py-3 px-4 rounded-lg transition-colors duration-200';
+            const variants = {
+                primary: 'bg-green-500 hover:bg-green-600 text-white',
+                secondary: 'bg-blue-500 hover:bg-blue-600 text-white',
+                tertiary: 'bg-slate-200 hover:bg-slate-300 text-slate-700',
+                danger: 'bg-red-100 hover:bg-red-200 text-red-600',
+            };
+            const disabledClasses = 'disabled:bg-slate-300 disabled:cursor-not-allowed';
+            return (
+                <button 
+                    onClick={onClick} 
+                    disabled={disabled} 
+                    className={`${baseClasses} ${variants[variant]} ${disabledClasses} ${className}`}
+                >
+                    {children}
+                </button>
+            );
+        };
+
+        // --- Screen Components ---
+
+        function SetupScreen({ onSetupComplete }) {
+            const [debt, setDebt] = useState('0');
+
+            const handleStart = () => {
+                const debtValue = parseInt(debt, 10);
+                if (!isNaN(debtValue) && debtValue >= 0 && debtValue <= 9999) {
+                    onSetupComplete(debtValue);
+                }
+            };
+
+            return (
+                <AppContainer>
+                    <h1 className="text-3xl font-bold text-green-500">Prayer Debt Tracker</h1>
+                    <p className="text-slate-500 mt-2 mb-6">Welcome! Let's begin by setting up your starting point.</p>
+                    <h2 className="text-xl font-semibold text-slate-800">How many prayers do you owe?</h2>
+                    <input
+                        type="number"
+                        className="w-full p-3 my-4 text-3xl font-bold text-center border-2 border-slate-200 rounded-lg focus:outline-none focus:border-green-500 transition"
+                        value={debt}
+                        onChange={(e) => setDebt(e.target.value)}
+                        min="0" max="9999" autoFocus
+                    />
+                    <Button onClick={handleStart}>Start Tracking</Button>
+                </AppContainer>
+            );
+        }
+
+        function DashboardScreen({ data, setData, setScreen }) {
+            const { todayPrayers, currentDebt, currentStreak } = data;
+            const completedToday = todayPrayers.filter(Boolean).length;
+
+            const handlePrayerToggle = (index) => {
+                const newPrayers = [...todayPrayers];
+                newPrayers[index] = !newPrayers[index];
+                
+                const todayStr = getDateString(new Date());
+                const todaysHistory = data.history[todayStr] || { prayers: [], debtPaid: 0 };
+
+                setData({ 
+                    ...data, 
+                    todayPrayers: newPrayers,
+                    history: {
+                        ...data.history,
+                        [todayStr]: {
+                            ...todaysHistory,
+                            prayers: newPrayers
+                        }
+                    }
+                });
+            };
+
+            const handlePayDebt = () => {
+                if (currentDebt > 0) {
+                    const todayStr = getDateString(new Date());
+                    const todaysHistory = data.history[todayStr] || { prayers: data.todayPrayers, debtPaid: 0 };
+                    const newDebtPaidCount = (todaysHistory.debtPaid || 0) + 1;
+                    
+                    setData({ 
+                        ...data, 
+                        currentDebt: currentDebt - 1,
+                        maxDebtPaidInDay: Math.max(data.maxDebtPaidInDay || 0, newDebtPaidCount),
+                        history: {
+                            ...data.history,
+                            [todayStr]: {
+                                ...todaysHistory,
+                                debtPaid: newDebtPaidCount
+                            }
+                        }
+                    });
+                }
+            };
+            
+            const handleReset = () => {
+                localStorage.removeItem(STORAGE_KEY);
+                window.location.reload();
+            };
+
+            return (
+                <AppContainer>
+                    <h2 className="text-2xl font-bold text-slate-800">Today's Prayers</h2>
+                    <div className="grid grid-cols-2 gap-3 my-6">
+                        {PRAYER_NAMES.map((name, index) => {
+                            const isCompleted = todayPrayers[index];
+                            return (
+                                <div
+                                    key={name}
+                                    className={`flex items-center justify-center p-4 border rounded-lg cursor-pointer transition-all duration-200 font-semibold ${
+                                        isCompleted 
+                                        ? 'bg-green-50 text-green-600 border-green-400' 
+                                        : 'bg-white hover:bg-slate-50 border-slate-200'
+                                    }`}
+                                    onClick={() => handlePrayerToggle(index)}
+                                >
+                                    <span className="mr-2">{isCompleted ? '✓' : '☐'}</span>
+                                    {name}
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    <div className="space-y-4 p-4 bg-slate-50 rounded-lg">
+                        <div className="flex justify-between items-center font-semibold">
+                            <span className="text-slate-600">Progress</span>
+                            <span className="text-slate-800">{completedToday} / 5 completed</span>
+                        </div>
+                        <div className="flex justify-between items-center font-semibold">
+                            <span className="text-slate-600">Past Debt</span>
+                            <span className="text-blue-500">{currentDebt} prayers</span>
+                        </div>
+                         <div className="flex justify-between items-center font-semibold">
+                            <span className="text-slate-600">Current Streak</span>
+                            <span className="text-blue-500">{currentStreak} days 🔥</span>
+                        </div>
+                    </div>
+                    
+                    <div className="mt-6 space-y-3">
+                        <Button onClick={handlePayDebt} variant="secondary" disabled={currentDebt <= 0}>Pay 1 Debt Prayer</Button>
+                        <div className="grid grid-cols-2 gap-3">
+                            <Button onClick={() => setScreen('stats')} variant="tertiary">View Stats</Button>
+                            <Button onClick={handleReset} variant="danger">Reset Data</Button>
+                        </div>
+                    </div>
+                </AppContainer>
+            );
+        }
+
+        function StatsScreen({ data, setScreen }) {
+            const { initialDebt, currentDebt, history, maxDebtPaidInDay } = data;
+            const debtPaid = initialDebt - currentDebt;
+            const debtPaidPercent = initialDebt > 0 ? Math.round((debtPaid / initialDebt) * 100) : (initialDebt === 0 ? 100 : 0);
+            
+            const [viewDate, setViewDate] = useState(new Date());
+
+            const calendarData = useMemo(() => {
+                const year = viewDate.getFullYear();
+                const month = viewDate.getMonth();
+                const firstDayOfMonth = new Date(year, month, 1).getDay();
+                const daysInMonth = new Date(year, month + 1, 0).getDate();
+                
+                const days = Array.from({ length: firstDayOfMonth }).map(() => null);
+                
+                for (let day = 1; day <= daysInMonth; day++) {
+                    const date = new Date(year, month, day);
+                    const dateStr = getDateString(date);
+                    const dayHistory = history[dateStr];
+                    
+                    let bgColor = 'bg-slate-100';
+                    let textColor = 'text-slate-400';
+                    let isBold = false;
+                    let tooltip = '';
+                    let hasCrown = false;
+
+                    if (dayHistory) {
+                        const prayerData = dayHistory.prayers || [];
+                        const debtPaidCount = dayHistory.debtPaid || 0;
+                        const completedCount = prayerData.filter(Boolean).length;
+                        
+                        // Set Background Color based on DEBT payment
+                        if (debtPaidCount > 0 && maxDebtPaidInDay > 0) {
+                            const percentage = (debtPaidCount / maxDebtPaidInDay) * 100;
+                            if (percentage > 60) bgColor = 'bg-green-600';
+                            else if (percentage > 30) bgColor = 'bg-green-400';
+                            else bgColor = 'bg-green-200';
+                        }
+                        
+                        // Set Font Color and Style based on DAILY prayer completion
+                        if(prayerData.length > 0) {
+                            if (completedCount === 5) {
+                                textColor = 'text-white'; // White font for good contrast on green BG
+                                isBold = true;
+                                hasCrown = true;
+                            } else if (completedCount >= 3) { // Missed <= 2
+                                textColor = 'text-amber-500';
+                            } else { // Missed > 2
+                                textColor = 'text-slate-400';
+                            }
+                        } else {
+                            // Default text color if no prayer data
+                             textColor = 'text-slate-800';
+                        }
+
+
+                        // Build tooltip
+                        const missedPrayers = PRAYER_NAMES.filter((_, i) => !prayerData[i]);
+                        let tooltipParts = [];
+                        if (missedPrayers.length > 0) {
+                            tooltipParts.push(`Missed: ${missedPrayers.join(', ')}`);
+                        } else if (prayerData.length > 0) {
+                            tooltipParts.push('All prayers completed!');
+                        }
+                        
+                        if (debtPaidCount > 0) {
+                            tooltipParts.push(`Debt Paid: ${debtPaidCount}`);
+                        }
+                        
+                        tooltip = tooltipParts.join(' | ') || 'No activity recorded.';
+                    }
+                    days.push({ day, bgColor, textColor, isBold, tooltip, hasCrown });
+                }
+                return days;
+
+            }, [viewDate, history, maxDebtPaidInDay]);
+
+            const changeMonth = (amount) => {
+                setViewDate(prevDate => {
+                    const newDate = new Date(prevDate);
+                    newDate.setMonth(newDate.getMonth() + amount);
+                    return newDate;
+                });
+            };
+
+            return (
+                <AppContainer>
+                    <h2 className="text-2xl font-bold text-slate-800 mb-4">Your Progress</h2>
+                    
+                    <div className="space-y-2 text-left font-semibold text-sm mb-4">
+                        <div className="flex justify-between items-baseline">
+                            <span>Debt Paid:</span> 
+                            <span className="text-green-600">{debtPaid} <span className="text-slate-400 font-normal">({debtPaidPercent}%)</span></span>
+                        </div>
+                        <div className="flex justify-between items-baseline">
+                            <span>Debt Remaining:</span> 
+                            {currentDebt === 0 && initialDebt > 0 ? (
+                                <span className="text-green-600">Completed! 🎉</span>
+                            ) : (
+                                <span className="text-blue-600">{currentDebt} 
+                                  
+                                {/* Uncomment the line below if you want to show the remaining debt percentage */}
+                                     {/* <span className="text-slate-400 font-normal">({100-debtPaidPercent}%)</span> */}
+
+                                </span>
+                            )}
+                        </div>
+                    </div>
+                    <div className="w-full bg-slate-200 rounded-full h-2.5 mb-6">
+                        <div className="bg-green-500 h-2.5 rounded-full" style={{ width: `${debtPaidPercent}%` }}></div>
+                    </div>
+
+                    {/* Calendar Heatmap */}
+                    <div className="mt-4">
+                        <div className="flex justify-between items-center mb-2">
+                            <button onClick={() => changeMonth(-1)} className="font-bold text-lg p-2">&lt;</button>
+                            <h3 className="text-lg font-bold text-slate-800">
+                                {viewDate.toLocaleString('default', { month: 'long', year: 'numeric' })}
+                            </h3>
+                            <button onClick={() => changeMonth(1)} className="font-bold text-lg p-2">&gt;</button>
+                        </div>
+                        <div className="grid grid-cols-7 gap-1 text-xs font-bold text-slate-500">
+                            {WEEK_DAYS.map(day => <div key={day} className="text-center">{day}</div>)}
+                        </div>
+                        <div className="grid grid-cols-7 gap-1 mt-1">
+                            {calendarData.map((dayData, index) => {
+                                if (!dayData) return <div key={`empty-${index}`}></div>;
+                                
+                                return (
+                                    <div key={dayData.day} className="relative group">
+                                        <div className={`flex items-center justify-center h-9 rounded ${dayData.bgColor} ${dayData.textColor} ${dayData.isBold ? 'font-bold' : ''}`}>
+                                            {dayData.hasCrown && <span className="absolute top-0 right-0.5 text-xs">👑</span>}
+                                            {dayData.day}
+                                        </div>
+                                        {dayData.tooltip && (
+                                            <div className="hidden absolute bottom-full mb-2 w-max max-w-xs p-2 text-xs text-white bg-slate-700 rounded-md z-10 group-hover:block pointer-events-none">
+                                                {dayData.tooltip}
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                    
+                    <div className="mt-8">
+                        <Button onClick={() => setScreen('dashboard')}>Back to Today</Button>
+                    </div>
+                </AppContainer>
+            );
+        }
+
+        function App() {
+            const [data, setData] = useState(null);
+            const [screen, setScreen] = useState('dashboard');
+
+            // Effect for initial load and daily reset
+            useEffect(() => {
+                let savedData = null;
+                try {
+                    savedData = JSON.parse(localStorage.getItem(STORAGE_KEY));
+                } catch (error) { console.error("Failed to parse data", error); }
+                
+                let initialState = savedData || getDefaultState();
+                
+                // --- Data Migration for users with old data structure ---
+                if (initialState.history) {
+                    Object.keys(initialState.history).forEach(date => {
+                        if (Array.isArray(initialState.history[date])) {
+                            initialState.history[date] = {
+                                prayers: initialState.history[date],
+                                debtPaid: 0
+                            };
+                        }
+                    });
+                }
+                if (initialState.maxDebtPaidInDay === undefined) {
+                    initialState.maxDebtPaidInDay = 0;
+                }
+                // --- End of Data Migration ---
+
+                const today = getDateString(new Date());
+
+                if (initialState.isSetupComplete && initialState.lastActiveDate !== today) {
+                    const lastDayHistory = initialState.history[initialState.lastActiveDate] || { prayers: [] };
+                    const lastDayPrayers = lastDayHistory.prayers || [];
+                    const lastDayCompletedCount = lastDayPrayers.filter(Boolean).length;
+                    const missedPrayersCount = 5 - lastDayCompletedCount;
+                    
+                    let newCurrentStreak = lastDayCompletedCount === 5 ? initialState.currentStreak + 1 : 0;
+                    let newBestStreak = Math.max(initialState.bestStreak, newCurrentStreak);
+                    
+                    // Increase debt based on missed prayers from the previous day
+                    const newInitialDebt = initialState.initialDebt + missedPrayersCount;
+                    const newCurrentDebt = initialState.currentDebt + missedPrayersCount;
+
+                    initialState = {
+                        ...initialState,
+                        initialDebt: newInitialDebt,
+                        currentDebt: newCurrentDebt,
+                        todayPrayers: Array(5).fill(false),
+                        lastActiveDate: today,
+                        currentStreak: newCurrentStreak,
+                        bestStreak: newBestStreak,
+                    };
+                }
+                setData(initialState);
+            }, []);
+
+            // Effect for saving data to localStorage whenever it changes
+            useEffect(() => {
+                if (data) {
+                    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+                }
+            }, [data]);
+            
+            const handleSetupComplete = (initialDebt) => {
+                setData({ ...getDefaultState(), isSetupComplete: true, initialDebt, currentDebt: initialDebt });
+            };
+
+            if (!data) return <div className="text-center p-10">Loading...</div>;
+            if (!data.isSetupComplete) return <SetupScreen onSetupComplete={handleSetupComplete} />;
+
+            switch (screen) {
+                case 'stats': return <StatsScreen data={data} setScreen={setScreen} />;
+                default: return <DashboardScreen data={data} setData={setData} setScreen={setScreen} />;
+            }
+        }
+
+        const container = document.getElementById('root');
+        const root = ReactDOM.createRoot(container);
+        root.render(<App />);
+    </script>
+
+</body>
+</html>

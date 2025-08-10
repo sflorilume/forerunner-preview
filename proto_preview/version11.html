@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Prayer Debt Tracker</title>
+    
+    <!-- React and Babel CDNs -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;700&display=swap" rel="stylesheet">
+
+    <style>
+        /* Minimal global styles */
+        body {
+            font-family: 'Poppins', sans-serif;
+        }
+        /* Custom tooltip visibility for the calendar heatmap */
+        .group:hover .group-hover\:block {
+            display: block;
+        }
+    </style>
+</head>
+<body class="bg-slate-50">
+
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+
+        // --- Constants & Helper Functions ---
+        const PRAYER_NAMES = ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"];
+        const PRAYER_KEYS = ["fajr", "dhuhr", "asr", "maghrib", "isha"];
+        const STORAGE_KEY = 'prayerDebtAppData';
+        const WEEK_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+        const getDateString = (date) => {
+            if (!date) return null;
+            const d = new Date(date);
+            const year = d.getFullYear();
+            const month = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${year}-${month}-${day}`;
+        };
+        
+        const parseDateString = (dateStr) => {
+            if (!dateStr) return null;
+            const [year, month, day] = dateStr.split('-').map(Number);
+            return new Date(year, month - 1, day);
+        };
+
+        const dayDiff = (dateStr1, dateStr2) => {
+            const d1 = parseDateString(dateStr1);
+            const d2 = parseDateString(dateStr2);
+            if (!d1 || !d2) return 0;
+            const timeDiff = d2.getTime() - d1.getTime();
+            return Math.round(timeDiff / (1000 * 3600 * 24));
+        };
+
+        // --- NEW: Default State with advanced cycle info ---
+        const getDefaultState = () => ({
+            isSetupComplete: false,
+            gender: null,
+            cycleInfo: {
+                avgLength: 28, // User's initial estimate
+                avgDuration: 7, // User's initial estimate
+                lastStartDate: getDateString(new Date()),
+                currentPeriodStart: null, // Tracks if a period is active
+                log: [], // Array of { startDate, endDate }
+            },
+            initialDebt: { fajr: 0, dhuhr: 0, asr: 0, maghrib: 0, isha: 0 },
+            currentDebt: { fajr: 0, dhuhr: 0, asr: 0, maghrib: 0, isha: 0 },
+            todayPrayers: Array(5).fill(false),
+            currentStreak: 0,
+            bestStreak: 0,
+            maxDebtPaidInDay: 0,
+            lastActiveDate: getDateString(new Date()),
+            history: {}, 
+        });
+
+        // --- Reusable Components ---
+        const AppContainer = ({ children }) => (
+            <div className="bg-white rounded-2xl shadow-lg p-4 sm:p-6 text-center max-w-md mx-auto my-4 border border-slate-200">
+                {children}
+            </div>
+        );
+
+        const Button = ({ children, onClick, variant = 'primary', disabled = false, className = '' }) => {
+            const baseClasses = 'w-full font-semibold py-3 px-4 rounded-lg transition-all duration-150 transform active:scale-95';
+            const variants = {
+                primary: 'bg-green-500 hover:bg-green-600 text-white',
+                secondary: 'bg-blue-500 hover:bg-blue-600 text-white',
+                tertiary: 'bg-slate-200 hover:bg-slate-300 text-slate-700',
+                danger: 'bg-red-100 hover:bg-red-200 text-red-600',
+            };
+            const disabledClasses = 'disabled:bg-slate-300 disabled:cursor-not-allowed disabled:scale-100';
+            return (
+                <button 
+                    onClick={onClick} 
+                    disabled={disabled} 
+                    className={`${baseClasses} ${variants[variant]} ${disabledClasses} ${className}`}
+                >
+                    {children}
+                </button>
+            );
+        };
+
+        const Modal = ({ isOpen, onClose, children }) => {
+            if (!isOpen) return null;
+            return (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+                    <div className="bg-white rounded-2xl shadow-lg p-6 text-center max-w-md w-full">
+                        {children}
+                    </div>
+                </div>
+            );
+        };
+
+        // --- Screen Components ---
+        
+        function SetupScreen({ onSetupComplete }) {
+            const [gender, setGender] = useState('male');
+            const [age, setAge] = useState({ puberty: '', current: '' });
+            const [cycle, setCycle] = useState({ avgLength: '28', avgDuration: '7', lastStartDate: getDateString(new Date()) });
+            const [error, setError] = useState('');
+            const [isModalOpen, setModalOpen] = useState(false);
+            const [confirmationDetails, setConfirmationDetails] = useState(null);
+
+            const handleCalculate = () => {
+                const pAge = parseInt(age.puberty, 10);
+                const cAge = parseInt(age.current, 10);
+
+                if (isNaN(pAge) || isNaN(cAge) || pAge <= 0 || cAge <= 0) {
+                    setError('Please enter valid ages.'); return;
+                }
+                if (cAge < pAge) {
+                    setError('Current age cannot be less than the age of obligation.'); return;
+                }
+                
+                let daysToExclude = 0;
+                const yearsMissed = cAge - pAge;
+                const totalDaysMissed = Math.round(yearsMissed * 365.25);
+
+                if(gender === 'female') {
+                    const cLength = parseInt(cycle.avgLength, 10);
+                    const cDuration = parseInt(cycle.avgDuration, 10);
+                    if(isNaN(cLength) || isNaN(cDuration) || cLength <= 0 || cDuration <= 0) {
+                        setError('Please enter valid cycle information.'); return;
+                    }
+                    const cyclesInPeriod = totalDaysMissed / cLength;
+                    daysToExclude = Math.round(cyclesInPeriod * cDuration);
+                }
+
+                setError('');
+                const finalDaysMissed = totalDaysMissed > 0 ? totalDaysMissed - daysToExclude : 0;
+
+                const debtValues = PRAYER_KEYS.reduce((acc, key) => {
+                    acc[key] = finalDaysMissed > 0 ? finalDaysMissed : 0;
+                    return acc;
+                }, {});
+                
+                const cycleInfo = gender === 'female' ? {
+                    avgLength: parseInt(cycle.avgLength, 10),
+                    avgDuration: parseInt(cycle.avgDuration, 10),
+                    lastStartDate: cycle.lastStartDate,
+                } : null;
+
+                setConfirmationDetails({ debtValues, cycleInfo, pAge, cAge, totalDaysMissed, daysToExclude });
+                setModalOpen(true);
+            };
+
+            const handleConfirm = () => {
+                if (confirmationDetails) {
+                    onSetupComplete(confirmationDetails.debtValues, gender, confirmationDetails.cycleInfo);
+                }
+                setModalOpen(false);
+            };
+
+            return (
+                <>
+                    <AppContainer>
+                        <h1 className="text-3xl font-bold text-green-500">Prayer Debt Calculator</h1>
+                        <p className="text-slate-500 mt-2 mb-6">Let's calculate your prayer debt.</p>
+                        
+                        <div className="mb-6">
+                            <div className="p-1 bg-slate-100 rounded-lg flex">
+                                <button onClick={() => setGender('male')} className={`w-1/2 py-2 rounded-md font-semibold transition-colors ${gender === 'male' ? 'bg-blue-500 text-white shadow' : 'text-slate-600'}`}>
+                                    ♂ Male
+                                </button>
+                                <button onClick={() => setGender('female')} className={`w-1/2 py-2 rounded-md font-semibold transition-colors ${gender === 'female' ? 'bg-pink-500 text-white shadow' : 'text-slate-600'}`}>
+                                    ♀ Female
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="space-y-4 text-left">
+                            <div>
+                                <label className="font-semibold text-slate-700">Age when prayers became obligatory?</label>
+                                <input type="number" placeholder="e.g., 13" className="w-full p-3 mt-1 text-lg font-bold text-center border-2 border-slate-200 rounded-lg focus:outline-none focus:border-green-500 transition" value={age.puberty} onChange={(e) => setAge({...age, puberty: e.target.value})} />
+                            </div>
+                            <div>
+                                <label className="font-semibold text-slate-700">What is your current age?</label>
+                                <input type="number" placeholder="e.g., 25" className="w-full p-3 mt-1 text-lg font-bold text-center border-2 border-slate-200 rounded-lg focus:outline-none focus:border-green-500 transition" value={age.current} onChange={(e) => setAge({...age, current: e.target.value})} />
+                            </div>
+                            {gender === 'female' && (
+                                <div className="p-4 bg-pink-50 rounded-lg border border-pink-200">
+                                    <h3 className="font-bold text-pink-700 mb-2">Cycle Information</h3>
+                                    <div className="space-y-3">
+                                        <div>
+                                            <label className="font-semibold text-slate-700 text-sm">Last Period Start Date</label>
+                                            <input type="date" className="w-full p-2 mt-1 text-base border-2 border-slate-200 rounded-lg" value={cycle.lastStartDate} onChange={(e) => setCycle({...cycle, lastStartDate: e.target.value})} />
+                                        </div>
+                                        <div className="grid grid-cols-2 gap-2">
+                                            <div>
+                                                <label className="font-semibold text-slate-700 text-sm">Avg. Cycle Length (days)</label>
+                                                <input type="number" placeholder="28" className="w-full p-2 mt-1 text-base text-center border-2 border-slate-200 rounded-lg" value={cycle.avgLength} onChange={(e) => setCycle({...cycle, avgLength: e.target.value})} />
+                                            </div>
+                                            <div>
+                                                <label className="font-semibold text-slate-700 text-sm">Avg. Period Duration</label>
+                                                <input type="number" placeholder="7" className="w-full p-2 mt-1 text-base text-center border-2 border-slate-200 rounded-lg" value={cycle.avgDuration} onChange={(e) => setCycle({...cycle, avgDuration: e.target.value})} />
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                        {error && <p className="text-red-500 font-semibold mt-4">{error}</p>}
+                        <div className="mt-6">
+                            <Button onClick={handleCalculate}>Calculate & Start Tracking</Button>
+                        </div>
+                    </AppContainer>
+
+                    <Modal isOpen={isModalOpen} onClose={() => setModalOpen(false)}>
+                        {confirmationDetails && (
+                            <div className="text-left">
+                                <h2 className="text-2xl font-bold text-slate-800 text-center mb-4">Confirm Your Details</h2>
+                                <div className="space-y-2 text-sm bg-slate-50 p-4 rounded-lg">
+                                    <div className="flex justify-between"><span>Age of Obligation:</span><span className="font-bold">{confirmationDetails.pAge}</span></div>
+                                    <div className="flex justify-between"><span>Current Age:</span><span className="font-bold">{confirmationDetails.cAge}</span></div>
+                                    {gender === 'female' && (
+                                        <>
+                                            <div className="flex justify-between"><span>Total Days:</span><span className="font-bold">{confirmationDetails.totalDaysMissed}</span></div>
+                                            <div className="flex justify-between text-red-600"><span>Cycle Deduction:</span><span className="font-bold">-{confirmationDetails.daysToExclude} days</span></div>
+                                        </>
+                                    )}
+                                </div>
+                                <div className="mt-4 text-center">
+                                    <p className="text-slate-600">This results in a debt of</p>
+                                    <p><span className="text-3xl font-bold text-green-600">{confirmationDetails.debtValues.fajr}</span></p>
+                                    <p className="text-slate-600">prayers for each of the 5 daily prayers.</p>
+                                </div>
+                                {gender === 'female' && (
+                                    <p className="text-xs text-slate-500 mt-4 text-center italic">
+                                        Note: Cycle information can be updated later. This is a baseline calculation based on the averages provided.
+                                    </p>
+                                )}
+                                <div className="mt-6 grid grid-cols-2 gap-3">
+                                    <Button onClick={() => setModalOpen(false)} variant="tertiary">Edit</Button>
+                                    <Button onClick={handleConfirm} variant="primary">Continue</Button>
+                                </div>
+                            </div>
+                        )}
+                    </Modal>
+                </>
+            );
+        }
+        
+        function DashboardScreen({ data, setData, setScreen }) {
+            const { todayPrayers, currentDebt, currentStreak, gender } = data;
+            const completedToday = todayPrayers.filter(Boolean).length;
+            const totalDebt = useMemo(() => Object.values(currentDebt).reduce((sum, val) => sum + val, 0), [currentDebt]);
+            const payablePrayersCount = useMemo(() => PRAYER_KEYS.filter(key => currentDebt[key] > 0).length, [currentDebt]);
+
+            const handlePrayerToggle = (index) => {
+                const newPrayers = [...todayPrayers];
+                newPrayers[index] = !newPrayers[index];
+                const todayStr = getDateString(new Date());
+                const todaysHistory = data.history[todayStr] || { prayers: [], debtPaid: 0 };
+                setData({ ...data, todayPrayers: newPrayers, history: { ...data.history, [todayStr]: { ...todaysHistory, prayers: newPrayers } } });
+            };
+
+            const handlePayDebt = (prayerKey, amount = 1) => {
+                if (data.currentDebt[prayerKey] >= amount) {
+                    const newCurrentDebt = { ...data.currentDebt, [prayerKey]: data.currentDebt[prayerKey] - amount };
+                    const todayStr = getDateString(new Date());
+                    const todaysHistory = data.history[todayStr] || { prayers: data.todayPrayers, debtPaid: 0 };
+                    const newDebtPaidCount = (todaysHistory.debtPaid || 0) + amount;
+                    setData({ ...data, currentDebt: newCurrentDebt, maxDebtPaidInDay: Math.max(data.maxDebtPaidInDay || 0, newDebtPaidCount), history: { ...data.history, [todayStr]: { ...todaysHistory, debtPaid: newDebtPaidCount } } });
+                }
+            };
+
+            const handlePayFullDay = () => {
+                const payableKeys = PRAYER_KEYS.filter(key => data.currentDebt[key] > 0);
+                if (payableKeys.length > 0) {
+                    const newCurrentDebt = { ...data.currentDebt };
+                    payableKeys.forEach(key => { newCurrentDebt[key]--; });
+                    const todayStr = getDateString(new Date());
+                    const todaysHistory = data.history[todayStr] || { prayers: data.todayPrayers, debtPaid: 0 };
+                    const newDebtPaidCount = (todaysHistory.debtPaid || 0) + payableKeys.length;
+                    setData({ ...data, currentDebt: newCurrentDebt, maxDebtPaidInDay: Math.max(data.maxDebtPaidInDay || 0, newDebtPaidCount), history: { ...data.history, [todayStr]: { ...todaysHistory, debtPaid: newDebtPaidCount } } });
+                }
+            };
+            
+            const handleReset = () => {
+                localStorage.removeItem(STORAGE_KEY);
+                window.location.reload();
+            };
+
+            return (
+                <AppContainer>
+                    <h2 className="text-2xl font-bold text-slate-800">Today's Prayers</h2>
+                    <div className="grid grid-cols-2 gap-3 my-6">
+                        {PRAYER_NAMES.map((name, index) => (
+                            <div key={name} className={`flex items-center justify-center p-4 border rounded-lg cursor-pointer transition-all duration-200 font-semibold ${todayPrayers[index] ? 'bg-green-50 text-green-600 border-green-400' : 'bg-white hover:bg-slate-50 border-slate-200'}`} onClick={() => handlePrayerToggle(index)}>
+                                <span className="mr-2">{todayPrayers[index] ? '✓' : '☐'}</span>{name}
+                            </div>
+                        ))}
+                    </div>
+
+                    <div className="space-y-2 p-4 bg-slate-50 rounded-lg">
+                        <div className="flex justify-between items-center font-semibold"><span className="text-slate-600">Today's Progress</span><span className="text-slate-800">{completedToday} / 5</span></div>
+                        <div className="flex justify-between items-center font-semibold"><span className="text-slate-600">Total Past Debt</span><span className="text-blue-500">{totalDebt} prayers</span></div>
+                        <div className="flex justify-between items-center font-semibold"><span className="text-slate-600">Current Streak</span><span className="text-blue-500">{currentStreak} days 🔥</span></div>
+                    </div>
+                    
+                    <div className="mt-6 text-left">
+                        <h3 className="text-xl font-bold text-slate-800 text-center mb-3">Pay Off Past Prayers</h3>
+                        <div className="space-y-2">
+                            {PRAYER_KEYS.map((key, i) => (
+                                <div key={key} className="flex items-center justify-between p-2 rounded-lg bg-slate-50">
+                                    <span className="font-semibold text-slate-700">{PRAYER_NAMES[i]}: <span className="text-blue-600">{currentDebt[key]}</span></span>
+                                    <button onClick={() => handlePayDebt(key)} disabled={currentDebt[key] < 1} className="px-3 py-1 text-sm font-bold text-white bg-blue-500 rounded-md hover:bg-blue-600 disabled:bg-slate-300 disabled:cursor-not-allowed transform transition-transform active:scale-95">Pay 1</button>
+                                </div>
+                            ))}
+                        </div>
+                        <div className="mt-4">
+                            <Button onClick={handlePayFullDay} variant="secondary" disabled={payablePrayersCount === 0}>
+                                {payablePrayersCount === 5 ? 'Pay 1 Full Day' : 'Pay Remaining Day'} (-{payablePrayersCount})
+                            </Button>
+                        </div>
+                    </div>
+
+                    <div className="mt-6 grid grid-cols-2 gap-3">
+                        <Button onClick={() => setScreen('stats')} variant="tertiary">View Stats</Button>
+                        {gender === 'female' ? (
+                            <Button onClick={() => setScreen('cycle')} variant="tertiary" className="bg-pink-100 text-pink-700 hover:bg-pink-200">Cycle Tracker</Button>
+                        ) : (
+                            <Button onClick={handleReset} variant="danger">Reset Data</Button>
+                        )}
+                    </div>
+                     {gender === 'female' && <div className="mt-3"><Button onClick={handleReset} variant="danger">Reset All Data</Button></div>}
+                </AppContainer>
+            );
+        }
+
+        function CycleTrackerScreen({ data, setData, setScreen }) {
+            const { cycleInfo } = data;
+            const [message, setMessage] = useState('');
+
+            const calculatedAverages = useMemo(() => {
+                const log = cycleInfo.log || [];
+                if (log.length < 2) return { avgLength: cycleInfo.avgLength, avgDuration: cycleInfo.avgDuration };
+
+                const durations = log.map(item => dayDiff(item.startDate, item.endDate) + 1);
+                const avgDuration = Math.round(durations.reduce((a, b) => a + b, 0) / durations.length);
+
+                const lengths = [];
+                for (let i = 1; i < log.length; i++) {
+                    lengths.push(dayDiff(log[i - 1].startDate, log[i].startDate));
+                }
+                const avgLength = lengths.length > 0 ? Math.round(lengths.reduce((a, b) => a + b, 0) / lengths.length) : cycleInfo.avgLength;
+                
+                return { avgLength, avgDuration };
+            }, [cycleInfo.log, cycleInfo.avgLength, cycleInfo.avgDuration]);
+
+            const countdown = useMemo(() => {
+                const lastStart = parseDateString(cycleInfo.lastStartDate);
+                if (!lastStart) return { text: "No start date set.", days: null };
+
+                const nextStart = new Date(lastStart);
+                nextStart.setDate(lastStart.getDate() + calculatedAverages.avgLength);
+
+                const today = new Date();
+                today.setHours(0, 0, 0, 0);
+
+                const timeDiff = nextStart.getTime() - today.getTime();
+                const daysLeft = Math.ceil(timeDiff / (1000 * 3600 * 24));
+
+                if (cycleInfo.currentPeriodStart) return { text: "Period is active", days: dayDiff(cycleInfo.currentPeriodStart, getDateString(new Date())) + 1 };
+                if (daysLeft > 0) return { text: "days until next expected period", days: daysLeft };
+                if (daysLeft === 0) return { text: "Period expected today", days: 0 };
+                return { text: "days overdue", days: Math.abs(daysLeft) };
+
+            }, [cycleInfo, calculatedAverages]);
+
+            const handlePeriodStart = () => {
+                const todayStr = getDateString(new Date());
+                setData({ ...data, cycleInfo: { ...cycleInfo, currentPeriodStart: todayStr } });
+                setMessage("Period start logged for today!");
+                setTimeout(() => setMessage(''), 3000);
+            };
+            
+            const handlePeriodEnd = () => {
+                const todayStr = getDateString(new Date());
+                const newLogEntry = { startDate: cycleInfo.currentPeriodStart, endDate: todayStr };
+                const newLog = [...(cycleInfo.log || []), newLogEntry];
+
+                setData({
+                    ...data,
+                    cycleInfo: {
+                        ...cycleInfo,
+                        lastStartDate: cycleInfo.currentPeriodStart,
+                        currentPeriodStart: null,
+                        log: newLog
+                    }
+                });
+                setMessage("Period end logged. Averages updated!");
+                setTimeout(() => setMessage(''), 3000);
+            };
+
+            return (
+                <AppContainer>
+                    <h2 className="text-2xl font-bold text-pink-600 mb-4">Cycle Tracker</h2>
+                    <div className="bg-slate-50 p-6 rounded-lg">
+                        <p className="text-8xl font-bold text-slate-800">{countdown.days}</p>
+                        <p className="text-slate-600 font-semibold mt-2">{countdown.text}</p>
+                    </div>
+                    <div className="mt-6">
+                        {cycleInfo.currentPeriodStart ? (
+                            <Button onClick={handlePeriodEnd} variant="primary" className="bg-red-500 hover:bg-red-600">Period Ends Today!</Button>
+                        ) : (
+                            <Button onClick={handlePeriodStart} variant="primary" className="bg-pink-500 hover:bg-pink-600">Period Starts Today!</Button>
+                        )}
+                    </div>
+                    {message && <p className="text-green-600 font-semibold mt-4">{message}</p>}
+                    
+                    <div className="mt-6 text-left">
+                        <h3 className="font-bold text-slate-800 mb-2 text-center">Cycle Averages</h3>
+                        <div className="flex justify-around bg-slate-50 p-3 rounded-lg">
+                            <div className="text-center">
+                                <p className="font-bold text-2xl text-blue-600">{calculatedAverages.avgLength}</p>
+                                <p className="text-sm text-slate-500">Cycle Length</p>
+                            </div>
+                             <div className="text-center">
+                                <p className="font-bold text-2xl text-blue-600">{calculatedAverages.avgDuration}</p>
+                                <p className="text-sm text-slate-500">Period Duration</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="mt-4 text-left">
+                        <h3 className="font-bold text-slate-800 mb-2 text-center">Past Periods</h3>
+                        <div className="max-h-32 overflow-y-auto bg-slate-50 p-2 rounded-lg space-y-1">
+                            {(cycleInfo.log || []).length > 0 ? (
+                                [...cycleInfo.log].reverse().map((item, index) => (
+                                    <div key={index} className="text-sm p-2 bg-white rounded flex justify-between">
+                                        <span>{new Date(item.startDate).toLocaleDateString()} - {new Date(item.endDate).toLocaleDateString()}</span>
+                                        <span className="font-semibold">{dayDiff(item.startDate, item.endDate) + 1} days</span>
+                                    </div>
+                                ))
+                            ) : (
+                                <p className="text-sm text-slate-500 text-center p-4">No period history logged yet.</p>
+                            )}
+                        </div>
+                    </div>
+
+                    <div className="mt-4">
+                        <Button onClick={() => setScreen('dashboard')} variant="tertiary">Back to Dashboard</Button>
+                    </div>
+                </AppContainer>
+            );
+        }
+
+        function StatsScreen({ data, setScreen }) {
+            const { initialDebt, currentDebt, history, maxDebtPaidInDay, gender, cycleInfo } = data;
+            const totalInitialDebt = useMemo(() => Object.values(initialDebt).reduce((sum, val) => sum + val, 0), [initialDebt]);
+            const totalCurrentDebt = useMemo(() => Object.values(currentDebt).reduce((sum, val) => sum + val, 0), [currentDebt]);
+            const totalDebtPaid = totalInitialDebt - totalCurrentDebt;
+            const debtPaidPercent = totalInitialDebt > 0 ? Math.round((totalDebtPaid / totalInitialDebt) * 100) : (totalInitialDebt === 0 ? 100 : 0);
+            
+            const [viewDate, setViewDate] = useState(new Date());
+
+            const calendarData = useMemo(() => {
+                const year = viewDate.getFullYear();
+                const month = viewDate.getMonth();
+                const firstDayOfMonth = new Date(year, month, 1).getDay();
+                const daysInMonth = new Date(year, month + 1, 0).getDate();
+                const days = Array.from({ length: firstDayOfMonth }).map(() => null);
+                
+                for (let day = 1; day <= daysInMonth; day++) {
+                    const date = new Date(year, month, day);
+                    const dateStr = getDateString(date);
+                    const dayHistory = history[dateStr];
+                    let bgColor = 'bg-slate-100', textColor = 'text-slate-400', isBold = false, tooltip = '', hasCrown = false;
+
+                    let isCycleDay = false;
+                    if (gender === 'female' && cycleInfo) {
+                        // --- NEW: Prioritize logged data over estimations ---
+                        // 1. Check if the day is part of any logged, completed cycle.
+                        if (cycleInfo.log && cycleInfo.log.length > 0) {
+                            for (const period of cycleInfo.log) {
+                                if (dayDiff(period.startDate, dateStr) >= 0 && dayDiff(dateStr, period.endDate) >= 0) {
+                                    isCycleDay = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        // 2. If not in a logged cycle, check if it's part of the currently active period.
+                        if (!isCycleDay && cycleInfo.currentPeriodStart) {
+                            if (dayDiff(cycleInfo.currentPeriodStart, dateStr) >= 0) {
+                                isCycleDay = true;
+                            }
+                        }
+                    }
+
+                    if (isCycleDay) {
+                        bgColor = 'bg-pink-200';
+                        textColor = 'text-pink-700';
+                        tooltip = 'Menstrual Cycle';
+                    } else if (dayHistory) {
+                        const prayerData = dayHistory.prayers || [];
+                        const debtPaidCount = dayHistory.debtPaid || 0;
+                        const completedCount = prayerData.filter(Boolean).length;
+                        
+                        if (debtPaidCount > 0 && maxDebtPaidInDay > 0) {
+                            const percentage = (debtPaidCount / maxDebtPaidInDay) * 100;
+                            if (percentage > 60) bgColor = 'bg-green-600'; else if (percentage > 30) bgColor = 'bg-green-400'; else bgColor = 'bg-green-200';
+                        }
+                        
+                        if(prayerData.length > 0) {
+                            if (completedCount === 5) { textColor = 'text-white'; isBold = true; hasCrown = true; } 
+                            else if (completedCount >= 3) { textColor = 'text-amber-500'; } 
+                            else { textColor = 'text-red-600'; }
+                        } else { textColor = 'text-slate-800'; }
+
+                        const missedPrayers = PRAYER_NAMES.filter((_, i) => !prayerData[i]);
+                        let tooltipParts = [];
+                        if (missedPrayers.length > 0) tooltipParts.push(`Missed: ${missedPrayers.join(', ')}`);
+                        else if (prayerData.length > 0) tooltipParts.push('All prayers completed!');
+                        if (debtPaidCount > 0) tooltipParts.push(`Debt Paid: ${debtPaidCount}`);
+                        tooltip = tooltipParts.join(' | ') || 'No activity recorded.';
+                    }
+                    days.push({ day, bgColor, textColor, isBold, tooltip, hasCrown });
+                }
+                return days;
+            }, [viewDate, history, maxDebtPaidInDay, gender, cycleInfo]);
+
+            const changeMonth = (amount) => setViewDate(d => { const n = new Date(d); n.setMonth(n.getMonth() + amount); return n; });
+
+            return (
+                <AppContainer>
+                    <h2 className="text-2xl font-bold text-slate-800 mb-4">Your Progress</h2>
+                    <div className="w-full bg-slate-200 rounded-full h-4 mb-4 relative">
+                        <div className="bg-green-500 h-4 rounded-full" style={{ width: `${debtPaidPercent}%` }}></div>
+                        <span className="absolute inset-0 flex items-center justify-center text-xs font-bold text-white">{debtPaidPercent}% Paid Off</span>
+                    </div>
+
+                    <div className="text-left bg-slate-50 p-3 rounded-lg">
+                        <h3 className="font-bold text-slate-800 mb-2 text-center">Remaining Debt Breakdown</h3>
+                        {PRAYER_KEYS.map((key, i) => (
+                             <div key={key} className="flex justify-between items-baseline text-sm">
+                                <span className="font-semibold">{PRAYER_NAMES[i]}:</span> 
+                                <span className="font-bold text-blue-600">{currentDebt[key]}</span>
+                            </div>
+                        ))}
+                         <div className="flex justify-between items-baseline text-sm mt-2 pt-2 border-t border-slate-300">
+                            <span className="font-bold">Total:</span> 
+                            <span className="font-bold text-blue-600">{totalCurrentDebt}</span>
+                        </div>
+                    </div>
+
+                    <div className="mt-4">
+                        <div className="flex justify-between items-center mb-2">
+                            <button onClick={() => changeMonth(-1)} className="font-bold text-lg p-2">&lt;</button>
+                            <h3 className="text-lg font-bold text-slate-800">{viewDate.toLocaleString('default', { month: 'long', year: 'numeric' })}</h3>
+                            <button onClick={() => changeMonth(1)} className="font-bold text-lg p-2">&gt;</button>
+                        </div>
+                        <div className="grid grid-cols-7 gap-1 text-xs font-bold text-slate-500">{WEEK_DAYS.map(day => <div key={day} className="text-center">{day}</div>)}</div>
+                        <div className="grid grid-cols-7 gap-1 mt-1">
+                            {calendarData.map((d, i) => d ? (
+                                <div key={d.day} className="relative group">
+                                    <div className={`flex items-center justify-center h-9 rounded ${d.bgColor} ${d.textColor} ${d.isBold ? 'font-bold' : ''}`}>
+                                        {d.hasCrown && <span className="absolute top-0 right-0.5 text-xs">👑</span>}{d.day}
+                                    </div>
+                                    {d.tooltip && <div className="hidden absolute bottom-full mb-2 w-max max-w-xs p-2 text-xs text-white bg-slate-700 rounded-md z-10 group-hover:block pointer-events-none">{d.tooltip}</div>}
+                                </div>
+                            ) : <div key={`e-${i}`}></div>)}
+                        </div>
+                    </div>
+                    <div className="mt-8"><Button onClick={() => setScreen('dashboard')}>Back to Today</Button></div>
+                </AppContainer>
+            );
+        }
+
+        function App() {
+            const [data, setData] = useState(null);
+            const [screen, setScreen] = useState('loading'); // loading, setup, dashboard, stats, cycle
+
+            useEffect(() => {
+                let savedData = null;
+                try { savedData = JSON.parse(localStorage.getItem(STORAGE_KEY)); } catch (e) { console.error("Failed to parse data", e); }
+                let initialState = savedData || getDefaultState();
+
+                // --- Data Migration ---
+                if (!initialState.gender) initialState.gender = 'male'; 
+                if (!initialState.cycleInfo) {
+                    initialState.cycleInfo = getDefaultState().cycleInfo;
+                }
+                if (typeof initialState.currentDebt === 'number') {
+                    const oldTotalDebt = initialState.currentDebt;
+                    const debtPerPrayer = Math.floor(oldTotalDebt / 5);
+                    const remainder = oldTotalDebt % 5;
+                    const newDebt = { fajr: debtPerPrayer, dhuhr: debtPerPrayer, asr: debtPerPrayer, maghrib: debtPerPrayer, isha: debtPerPrayer };
+                    newDebt.fajr += remainder;
+                    initialState.currentDebt = newDebt;
+                    initialState.initialDebt = { ...newDebt };
+                }
+                if (!initialState.cycleInfo.log) initialState.cycleInfo.log = [];
+                if (initialState.maxDebtPaidInDay === undefined) initialState.maxDebtPaidInDay = 0;
+                // --- End of Data Migration ---
+
+                const today = getDateString(new Date());
+                if (initialState.isSetupComplete && initialState.lastActiveDate !== today) {
+                    const lastDayHistory = initialState.history[initialState.lastActiveDate] || { prayers: [] };
+                    const lastDayPrayers = lastDayHistory.prayers || [];
+                    const lastDayCompletedCount = lastDayPrayers.filter(Boolean).length;
+                    
+                    const newCurrentDebt = { ...initialState.currentDebt };
+                    const newInitialDebt = { ...initialState.initialDebt };
+                    
+                    let isCycleDay = false;
+                    if(initialState.gender === 'female' && initialState.cycleInfo) {
+                        const lastActiveStr = initialState.lastActiveDate;
+                        // --- NEW: Prioritize logged data for debt calculation ---
+                        if (initialState.cycleInfo.log && initialState.cycleInfo.log.length > 0) {
+                            for (const period of initialState.cycleInfo.log) {
+                                if (dayDiff(period.startDate, lastActiveStr) >= 0 && dayDiff(lastActiveStr, period.endDate) >= 0) {
+                                    isCycleDay = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!isCycleDay && initialState.cycleInfo.currentPeriodStart) {
+                            if (dayDiff(initialState.cycleInfo.currentPeriodStart, lastActiveStr) >= 0) {
+                                isCycleDay = true;
+                            }
+                        }
+                    }
+
+                    if (!isCycleDay) {
+                        lastDayPrayers.forEach((wasDone, index) => {
+                            if (!wasDone) {
+                                const key = PRAYER_KEYS[index];
+                                newCurrentDebt[key]++;
+                                newInitialDebt[key]++;
+                            }
+                        });
+                    }
+
+                    initialState = {
+                        ...initialState,
+                        initialDebt: newInitialDebt,
+                        currentDebt: newCurrentDebt,
+                        todayPrayers: Array(5).fill(false),
+                        lastActiveDate: today,
+                        currentStreak: lastDayCompletedCount === 5 ? initialState.currentStreak + 1 : 0,
+                        bestStreak: Math.max(initialState.bestStreak, lastDayCompletedCount === 5 ? initialState.currentStreak + 1 : 0),
+                    };
+                }
+                setData(initialState);
+                setScreen(initialState.isSetupComplete ? 'dashboard' : 'setup');
+            }, []);
+
+            useEffect(() => {
+                if (data) { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); }
+            }, [data]);
+            
+            const handleSetupComplete = (initialDebt, gender, cycleInfo = null) => {
+                const newState = { ...getDefaultState(), isSetupComplete: true, initialDebt, currentDebt: initialDebt, gender };
+                if (cycleInfo) {
+                    newState.cycleInfo = {...newState.cycleInfo, ...cycleInfo};
+                }
+                setData(newState);
+                setScreen('dashboard');
+            };
+
+            switch (screen) {
+                case 'loading': return <div className="text-center p-10">Loading...</div>;
+                case 'setup': return <SetupScreen onSetupComplete={handleSetupComplete} />;
+                case 'stats': return <StatsScreen data={data} setScreen={setScreen} />;
+                case 'cycle': return <CycleTrackerScreen data={data} setData={setData} setScreen={setScreen} />;
+                default: return <DashboardScreen data={data} setData={setData} setScreen={setScreen} />;
+            }
+        }
+
+        const container = document.getElementById('root');
+        const root = ReactDOM.createRoot(container);
+        root.render(<App />);
+    </script>
+
+</body>
+</html>
